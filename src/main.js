@@ -28,14 +28,17 @@ function onOpen() {
 
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ss.setSpreadsheetTimeZone(TIME_ZONE); // フォームを作る前に設定する
-  ensureSheet_(ss, SHEET.SETTINGS, [['項目', '値'], [SETTING_LABELS.CLASSROOM, ''], [SETTING_LABELS.TEACHER_EMAIL, '']]);
-  ensureSheet_(ss, SHEET.RECORDS, [RECORD_HEADERS]);
-  ensureSheet_(ss, SHEET.SUMMARY, [SUMMARY_HEADERS]);
-
-  const form = ensureForm_(ss);
-  findResponseSheet_(ss, form);
-  ensureTriggers_(ss);
+  // 連続で実行されても重複して作らないように、作成処理をロックで守る
+  const form = withLock_(() => {
+    ss.setSpreadsheetTimeZone(TIME_ZONE); // フォームを作る前に設定する
+    ensureSheet_(ss, SHEET.SETTINGS, [['項目', '値'], [SETTING_LABELS.CLASSROOM, ''], [SETTING_LABELS.TEACHER_EMAIL, '']]);
+    ensureSheet_(ss, SHEET.RECORDS, [RECORD_HEADERS]);
+    ensureSheet_(ss, SHEET.SUMMARY, [SUMMARY_HEADERS]);
+    const f = ensureForm_(ss);
+    findResponseSheet_(ss, f);
+    ensureTriggers_(ss);
+    return f;
+  });
 
   showMessage_(`初期設定が終わりました。\n「設定」シートに教室名と先生のメールアドレスを入力してください。\n\nフォームの URL:\n${form.getPublishedUrl()}`);
 }
@@ -49,16 +52,21 @@ function ensureSheet_(ss, name, initialRows) {
 
 function ensureForm_(ss) {
   const props = PropertiesService.getScriptProperties();
-  let form = null;
+  let form;
   const savedId = props.getProperty(FORM_ID_KEY);
   if (savedId) {
+    // 開けないときに新しく作ると、フォームと回答シートが重複するので止める
     try {
       form = FormApp.openById(savedId);
     } catch (err) {
-      console.warn(`保存済みのフォームを開けないため、新しく作ります: ${err.message}`);
+      throw new Error(
+        '保存済みのフォームを開けませんでした。一時的なエラーのことがあるので、時間をおいて「初期設定」を再実行してください。' +
+          'フォームを本当に削除した場合は、スクリプト プロパティの FORM_ID を消してから再実行してください。' +
+          `(${maskEmails(err.message)})`,
+        { cause: err },
+      );
     }
-  }
-  if (!form) {
+  } else {
     form = FormApp.create(FORM_TITLE, true);
     addFormItems_(form);
     props.setProperty(FORM_ID_KEY, form.getId());
@@ -123,7 +131,12 @@ function ensureTriggers_(ss) {
 
 function handleFormSubmit(e) {
   if (!e || !e.range) throw new Error('フォーム送信トリガーから実行してください');
-  const answer = readAnswer_(e.range.getSheet(), e.range.getRow());
+  const row = e.range.getRow();
+  const answer = readAnswer_(e.range.getSheet(), row);
+  if (!answer) {
+    console.warn(`タイムスタンプが空のため記録しません: 回答シートの行番号=${row}`);
+    return;
+  }
 
   const missing = findMissing(answer);
   if (missing.length > 0) {
@@ -158,6 +171,7 @@ function readAnswer_(sheet, row) {
 
   const timestamp = values[col.timestamp];
   const date = values[col.date];
+  if (!(timestamp instanceof Date)) return null; // 空のイベント。formatDate が例外になるので先に確認する
   return {
     id: `${Utilities.formatDate(timestamp, TIME_ZONE, 'yyyyMMddHHmmss')}-${row}`,
     timestamp: Utilities.formatDate(timestamp, TIME_ZONE, 'yyyy-MM-dd HH:mm:ss'),
@@ -170,16 +184,23 @@ function readAnswer_(sheet, row) {
 }
 
 function notify_(answer) {
+  // try で囲むのはメール送信まで。送信後の失敗を「失敗」と記録すると、再送で二重に届くため
   try {
     const settings = readSettings_();
     if (!settings.teacherEmail) throw new Error('「設定」シートに先生のメールアドレスがありません');
     const mail = buildNotifyMail(settings.classroom, answer);
     MailApp.sendEmail(settings.teacherEmail, mail.subject, mail.body);
-    updateStatus_(answer.id, STATUS.SENT, '');
   } catch (err) {
     const message = maskEmails(err.message);
-    updateStatus_(answer.id, STATUS.FAILED, message);
     console.error(`通知に失敗しました: 回答ID=${answer.id} ${message}`);
+    updateStatus_(answer.id, STATUS.FAILED, message);
+    return;
+  }
+
+  try {
+    updateStatus_(answer.id, STATUS.SENT, '');
+  } catch (err) {
+    console.error(`送信済みですが、通知状態を更新できませんでした: 回答ID=${answer.id} ${maskEmails(err.message)}`);
   }
 }
 
@@ -226,14 +247,15 @@ function runMonthlyReportFromMenu() {
 }
 
 function monthlyReport_(month) {
-  const results = aggregate(readRecords_(getSheet_(SHEET.RECORDS)), month);
+  const { valid, invalidCount } = normalizeRecordDates(readRecords_(getSheet_(SHEET.RECORDS)));
+  const results = aggregate(valid, month);
   const now = Utilities.formatDate(new Date(), TIME_ZONE, 'yyyy-MM-dd HH:mm:ss');
   withLock_(() => replaceSummaryRows_(month, buildSummaryRows(month, results, now)));
 
   // 集計結果を書いてから送る。失敗したらエラーを投げて実行履歴に残す
   const settings = readSettings_();
   if (!settings.teacherEmail) throw new Error('「設定」シートに先生のメールアドレスがありません');
-  const mail = buildMonthlyMail(settings.classroom, month, results);
+  const mail = buildMonthlyMail(settings.classroom, month, results, invalidCount);
   try {
     MailApp.sendEmail(settings.teacherEmail, mail.subject, mail.body);
   } catch (err) {
@@ -306,7 +328,9 @@ function withLock_(fn) {
 function showMessage_(message) {
   try {
     SpreadsheetApp.getUi().alert(message);
-  } catch {
+  } catch (err) {
+    // エディタから実行すると画面が使えないためログに出す。権限エラーなどを隠さないよう理由も出す
+    console.log(`画面に表示できなかったためログに出します(${maskEmails(err.message)})`);
     console.log(message);
   }
 }
