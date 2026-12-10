@@ -4,8 +4,8 @@
   "description": "教室の欠席連絡を Google フォーム・スプレッドシート・GAS で自動化するサンプル",
   "scripts": {
     "test": "npm run test:utc && npm run test:tokyo",
-    "test:utc": "TZ=UTC node --test test/",
-    "test:tokyo": "TZ=Asia/Tokyo node --test test/",
+    "test:utc": "TZ=UTC node --test \"test/**/*.test.js\"",
+    "test:tokyo": "TZ=Asia/Tokyo node --test \"test/**/*.test.js\"",
     "lint": "eslint ."
   },
   "author": "",
