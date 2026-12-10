@@ -257,6 +257,33 @@ describe('フォーム送信 → 記録 → 通知', () => {
   });
 });
 
+describe('再送', () => {
+  const row = (id, date, status) => [id, '2026-11-04 21:00:00', '架空 花子', date, '体調不良', '希望する', '', status, ''];
+
+  test('日付が 2026/11/5 に書き換えられていても、そろえてから送る', () => {
+    const records = recordsSheet();
+    records.rows.push(row('id-A', '2026/11/5', '失敗'));
+    const { gas, calls } = loadMain({ sheets: [settingsSheet(), records] });
+
+    gas.resendNotifications();
+
+    assert.equal(calls.mails.length, 1);
+    assert.equal(calls.mails[0].subject, '【サンプル教室】欠席連絡: 架空 花子 2026年11月5日(木)');
+    assert.equal(records.rows[1][7], '送信済み');
+  });
+
+  test('読み取れない日付の行は送らず、「失敗」と理由を残す', () => {
+    const records = recordsSheet();
+    records.rows.push(row('id-A', '来週の月曜', '未送信'));
+    const { gas, calls } = loadMain({ sheets: [settingsSheet(), records] });
+
+    gas.resendNotifications();
+
+    assert.equal(calls.mails.length, 0);
+    assert.deepEqual(records.rows[1].slice(7), ['失敗', '欠席する日を読み取れません']);
+  });
+});
+
 describe('空のイベント', () => {
   test('タイムスタンプが空なら、記録も通知もせず、行番号だけをログに残す', () => {
     const res = responseSheet([['', '架空 花子', ABSENT, '体調不良', '希望する', '']]);

@@ -220,7 +220,15 @@ function updateStatus_(id, status, memo) {
 function resendNotifications() {
   const sheet = getSheet_(SHEET.RECORDS);
   const targets = readRecords_(sheet).filter((r) => r.status === STATUS.PENDING || r.status === STATUS.FAILED);
-  targets.forEach((r) => notify_(r));
+  targets.forEach((r) => {
+    // 先生が日付を 2026/11/5 などに書き換えていても、そろえてから送る
+    const date = normalizeDate(r.date);
+    if (!date) {
+      updateStatus_(r.id, STATUS.FAILED, '欠席する日を読み取れません');
+      return;
+    }
+    notify_({ ...r, date });
+  });
   const failed = readRecords_(sheet).filter((r) => r.status === STATUS.FAILED).length;
   showMessage_(`${targets.length}件を再送しました。失敗のまま: ${failed}件`);
 }
