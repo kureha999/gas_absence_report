@@ -43,6 +43,29 @@ function formatJapaneseMonth(month) {
   return `${y}年${m}月`;
 }
 
+// 手入力の "2026/11/5" や "2026-11-5" も "2026-11-05" にそろえる。読み取れなければ ''
+function normalizeDate(text) {
+  const m = String(text).trim().match(/^(\d{4})([-/])(\d{1,2})\2(\d{1,2})$/);
+  if (!m) return '';
+  const [y, mo, d] = [Number(m[1]), Number(m[3]), Number(m[4])];
+  const check = new Date(Date.UTC(y, mo - 1, d)); // 2026-02-30 のような存在しない日を除く
+  if (check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return '';
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+// 日付をそろえ、読み取れない行は数だけ返す(黙って除外しないため)。名前も日付もない空行は数えない
+function normalizeRecordDates(records) {
+  const valid = [];
+  let invalidCount = 0;
+  for (const r of records) {
+    if (!String(r.name).trim() && !String(r.date).trim()) continue;
+    const date = normalizeDate(r.date);
+    if (date) valid.push({ ...r, date });
+    else invalidCount += 1;
+  }
+  return { valid, invalidCount };
+}
+
 // 全角・半角の空白を取り除いて、同じ生徒かどうかの比較に使う
 function normalizeName(name) {
   return String(name).replace(/[ \u3000\t]/g, '');
@@ -134,7 +157,7 @@ function buildNotifyMail(classroom, a) {
   return { subject, body };
 }
 
-function buildMonthlyMail(classroom, month, results) {
+function buildMonthlyMail(classroom, month, results, invalidCount = 0) {
   const total = results.reduce((sum, r) => sum + r.absences, 0);
   const subject = `【${classroom}】${formatJapaneseMonth(month)}の欠席集計(${total}件)`;
   const lines =
@@ -145,6 +168,9 @@ function buildMonthlyMail(classroom, month, results) {
           '',
           ...results.map((r) => `・${r.name}: 欠席 ${r.absences}回 / 振替希望 ${r.makeups}件`),
         ];
+  if (invalidCount > 0) {
+    lines.push('', `※「欠席する日」を読み取れない行が${invalidCount}件あり、集計に含めていません。「欠席記録」を確認してください。`);
+  }
   const body = [...lines, '', '「欠席する日」の月で数えています。同じ生徒・同じ日の連絡は1回と数えます。'].join('\n');
   return { subject, body };
 }
@@ -152,7 +178,7 @@ function buildMonthlyMail(classroom, month, results) {
 if (typeof module !== 'undefined') {
   module.exports = {
     STATUS, Q, TIMESTAMP_HEADERS, REASONS, MAKEUP_CHOICES, NO_RECORD_LABEL,
-    previousMonth, monthOf, isValidMonth, formatJapaneseDate, formatJapaneseMonth,
+    previousMonth, monthOf, isValidMonth, normalizeDate, normalizeRecordDates, formatJapaneseDate, formatJapaneseMonth,
     normalizeName, sanitizeCell, maskEmails, findColumns, findMissing,
     aggregate, buildSummaryRows, buildNotifyMail, buildMonthlyMail,
   };

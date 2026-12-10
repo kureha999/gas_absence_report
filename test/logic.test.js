@@ -152,3 +152,33 @@ describe('メール文面', () => {
     assert.match(mail.body, /^2026年12月の欠席連絡は0件でした。/);
   });
 });
+
+describe('手入力された日付', () => {
+  test('2026/11/5 や 2026-11-5 も 2026-11-05 にそろえる', () => {
+    assert.equal(L.normalizeDate('2026/11/5'), '2026-11-05');
+    assert.equal(L.normalizeDate('2026-11-5'), '2026-11-05');
+    assert.equal(L.normalizeDate('2026/11/05'), '2026-11-05');
+    assert.equal(L.normalizeDate(' 2026-11-05 '), '2026-11-05');
+  });
+  test('読み取れない日付は空文字', () => {
+    assert.equal(L.normalizeDate('11/5'), '');
+    assert.equal(L.normalizeDate('2026-02-30'), '');
+    assert.equal(L.normalizeDate('2026/11-05'), '');
+    assert.equal(L.normalizeDate('来週の月曜'), '');
+  });
+  test('手入力の日付も集計に入り、読み取れない行は件数を返す(空行は数えない)', () => {
+    const records = [
+      rec('2026-11-01 08:00:00', '架空 花子', '2026/11/5'),
+      rec('2026-11-02 08:00:00', '架空 花子', '2026-11-5'), // 同じ日なので1回
+      rec('2026-11-03 08:00:00', '架空 太郎', '11月6日'),
+      rec('', '', ''),
+    ];
+    const { valid, invalidCount } = L.normalizeRecordDates(records);
+    assert.equal(invalidCount, 1);
+    assert.deepEqual(L.aggregate(valid, '2026-11'), [{ name: '架空 花子', absences: 1, makeups: 0 }]);
+  });
+  test('読み取れない行の件数を集計メールに書く', () => {
+    assert.match(L.buildMonthlyMail('サンプル教室', '2026-11', [], 2).body, /読み取れない行が2件/);
+    assert.doesNotMatch(L.buildMonthlyMail('サンプル教室', '2026-11', [], 0).body, /読み取れない/);
+  });
+});
